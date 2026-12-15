@@ -1,0 +1,70 @@
+# =====================================================================
+#  Kategorien & Regeln  (Kopie als rules.yml speichern)
+#  Änderungen werden beim nächsten Durchlauf automatisch übernommen.
+# =====================================================================
+
+# Kategorien = Ordner im lokalen Postfach.
+# "beschreibung" liest die KI, um unklare Mails zuzuordnen – je genauer, desto besser.
+kategorien:
+  allgemein:
+    ordner: INBOX
+    beschreibung: Persönliche Mails von echten Menschen, wichtige Nachrichten, alles was eine Antwort braucht
+  rechnungen:
+    ordner: Rechnungen
+    beschreibung: Rechnungen, Zahlungsbestätigungen, Kontoauszüge, Bestellbestätigungen, Versandinfos, Steuer
+  benachrichtigungen:
+    ordner: Benachrichtigungen
+    beschreibung: Automatische Mitteilungen von Diensten, Sicherheitswarnungen, Login-Codes, Termin-Erinnerungen, Systemmeldungen
+  soziales:
+    ordner: Soziale Netzwerke
+    beschreibung: Facebook, Instagram, LinkedIn, WhatsApp, X, TikTok, Foren und Community-Mitteilungen
+  werbung:
+    ordner: Werbung
+    beschreibung: Newsletter, Angebote, Rabatte, Marketing, Gewinnspiele, Werbung von Shops
+  spam:
+    ordner: Junk
+    beschreibung: Offensichtlicher Betrug, Phishing, unerwünschte Massenmails von unbekannten Absendern
+
+# Wohin, wenn weder Regel noch KI eine Antwort haben
+standard: allgemein
+
+# Feste Regeln: werden VOR der KI geprüft, die erste passende gewinnt.
+# Mögliche Bedingungen (alle müssen zutreffen, Listen = eines davon reicht):
+#   von:        Teil der Absenderadresse/-name
+#   an:         Teil der Empfängeradresse (To/Cc)
+#   betreff:    Teil des Betreffs
+#   text:       Teil des Mailtextes
+#   hat_header: Header muss existieren (z. B. List-Unsubscribe = Newsletter)
+#   header:     { Header-Name: Muster }
+#   konten:     nur für bestimmte Konten (Name aus accounts.yml)
+# Muster mit "re:" davor sind reguläre Ausdrücke, sonst einfacher Textvergleich.
+regeln:
+  - name: Soziale Netzwerke
+    kategorie: soziales
+    von: [facebookmail.com, instagram.com, linkedin.com, x.com, twitter.com, tiktok.com, pinterest.com, reddit]
+
+  - name: Rechnungen per Betreff
+    kategorie: rechnungen
+    betreff: ["re:\\b(rechnung|invoice|facture|zahlungsbestätigung|kontoauszug|bestellbestätigung|versandbestätigung)\\b"]
+
+  - name: Banken & Zahlungsdienste
+    kategorie: rechnungen
+    von: [paypal, revolut, bcee.lu, spuerkeess, bil.com, raiffeisen.lu, ing.lu, postfinance, klarna]
+
+  - name: Sicherheitscodes
+    kategorie: benachrichtigungen
+    betreff: ["re:(code|verifizierung|verification|anmeldung|sign.?in|passwort|password)"]
+    von: [no-reply, noreply, notification, security, alert]
+
+  - name: Newsletter (technisch erkannt)
+    kategorie: werbung
+    hat_header: List-Unsubscribe
+    # Achtung: auch manche Rechnungen haben diesen Header. Weil die Regeln
+    # oben zuerst greifen, landen Rechnungen trotzdem richtig.
+
+# Lokale KI für alles, was keine Regel trifft
+ki:
+  aktiv: true
+  hinweis: |
+    Mails von Familie und Freunden sind immer "allgemein".
+    Im Zweifel "allgemein" wählen statt "werbung".

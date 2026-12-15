@@ -1,0 +1,61 @@
+# Mailhub – alle Mails an einem Ort, lokal sortiert
+# Start:  docker compose up -d        Logs: docker compose logs -f sorter
+
+services:
+  dovecot:
+    image: dovecot/dovecot:2.4.2
+    container_name: mailhub-dovecot
+    restart: unless-stopped
+    volumes:
+      - ./dovecot/dovecot.conf:/etc/dovecot/dovecot.conf:ro
+      - ./data/dovecot/users:/etc/dovecot/users:ro
+      - ./data/dovecot/master-users:/etc/dovecot/master-users:ro
+      - ./data/dovecot/ssl:/etc/dovecot/ssl:ro
+      - ./data/vmail:/srv/vmail
+    ports:
+      # IMAP mit TLS für Handy/Thunderbird im Heimnetz
+      - "${IMAPS_PORT:-993}:31993"
+
+  roundcube:
+    image: roundcube/roundcubemail:1.6.x-apache
+    container_name: mailhub-webmail
+    restart: unless-stopped
+    depends_on: [dovecot]
+    environment:
+      ROUNDCUBEMAIL_DEFAULT_HOST: dovecot
+      ROUNDCUBEMAIL_DEFAULT_PORT: "31143"
+      ROUNDCUBEMAIL_DB_TYPE: sqlite
+      ROUNDCUBEMAIL_SKIN: elastic
+      ROUNDCUBEMAIL_LOCALE: de_DE
+      ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,markasjunk
+      # Senden ist nicht eingerichtet: Antworten gehen über das Original-Konto.
+      ROUNDCUBEMAIL_SMTP_SERVER: ""
+    volumes:
+      - ./data/roundcube:/var/roundcube/db
+    ports:
+      - "${WEBMAIL_PORT:-8080}:80"
+
+  sorter:
+    build: ./sorter
+    image: mailhub-sorter:local
+    container_name: mailhub-sorter
+    restart: unless-stopped
+    depends_on: [dovecot]
+    env_file: .env
+    environment:
+      LOCAL_IMAP_HOST: dovecot
+      LOCAL_IMAP_PORT: "31143"
+    volumes:
+      - ./config:/config:ro
+      - ./data/sorter:/state
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: mailhub-ki
+    restart: unless-stopped
+    profiles: [ki]          # wird nur mit COMPOSE_PROFILES=ki (siehe .env) gestartet
+    volumes:
+      - ./data/ollama:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_NUM_PARALLEL: "1"

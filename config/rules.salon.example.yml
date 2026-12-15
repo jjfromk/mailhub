@@ -1,0 +1,67 @@
+# =====================================================================
+#  Kategorien & Regeln für den Friseursalon  (Kopie als rules.yml speichern)
+# =====================================================================
+
+kategorien:
+  allgemein:
+    ordner: INBOX
+    beschreibung: Alles Wichtige, das keine andere Kategorie passt, und Mails, die eine persönliche Antwort brauchen
+  termine:
+    ordner: Termine
+    beschreibung: Terminanfragen, Buchungen, Absagen, Verschiebungen von Kundinnen und Kunden, Buchungsplattformen
+  kunden:
+    ordner: Kunden
+    beschreibung: Fragen, Feedback, Beschwerden oder Gutschein-Anfragen von Kundinnen und Kunden ohne konkreten Termin
+  lieferanten:
+    ordner: Lieferanten
+    beschreibung: Bestellungen, Lieferungen, Angebote und Produktinfos von Großhändlern und Haarpflege-Marken
+  rechnungen:
+    ordner: Rechnungen
+    beschreibung: Rechnungen, Mahnungen, Zahlungsbestätigungen, Kontoauszüge, Kassensystem-Abrechnungen
+  behoerden:
+    ordner: Behörden & Steuer
+    beschreibung: Steuerverwaltung, Sozialversicherung, Handwerkskammer, Gemeinde, Buchhaltung, Versicherungen
+  bewertungen:
+    ordner: Bewertungen
+    beschreibung: Neue Google-Bewertungen, Rezensionen, Social-Media-Benachrichtigungen
+  werbung:
+    ordner: Werbung
+    beschreibung: Newsletter, Werbung, Marketing-Angebote, Messen, Verkaufsanrufe per Mail
+  spam:
+    ordner: Junk
+    beschreibung: Betrug, Phishing, falsche Rechnungen, unerwünschte Massenmails
+
+standard: allgemein
+
+regeln:
+  - name: Buchungsplattformen
+    kategorie: termine
+    von: [salonkee, treatwell, planity, booksy, fresha, shore.com, calendly]
+
+  - name: Terminwörter im Betreff
+    kategorie: termine
+    betreff: ["re:\\b(termin|rendez-vous|rdv|appointment|buchung|réservation|absage|verschieben)\\b"]
+
+  - name: Behörden Luxemburg
+    kategorie: behoerden
+    von: [guichet.lu, ccss.lu, impotsdirects, aed.public.lu, cdm.lu, chambre-des-metiers, public.lu]
+
+  - name: Rechnungen per Betreff
+    kategorie: rechnungen
+    betreff: ["re:\\b(rechnung|facture|invoice|mahnung|rappel|zahlungserinnerung|kontoauszug)\\b"]
+
+  - name: Bewertungen & Social Media
+    kategorie: bewertungen
+    von: [business.google.com, google.com/business, facebookmail.com, instagram.com, tripadvisor]
+
+  - name: Newsletter
+    kategorie: werbung
+    hat_header: List-Unsubscribe
+
+ki:
+  aktiv: true
+  hinweis: |
+    Dies ist das Postfach eines Friseursalons in Luxemburg. Mails kommen auf Deutsch,
+    Französisch, Luxemburgisch und Englisch.
+    Eine Kundin, die einen Termin möchte oder absagt, ist "termine".
+    Eine Rechnung von einem Lieferanten ist "rechnungen", nicht "lieferanten".

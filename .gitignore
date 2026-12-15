@@ -1,0 +1,6 @@
+# Laufzeitdaten und Geheimnisse – nie einchecken
+data/
+.env
+config/accounts.yml
+config/rules.yml
+__pycache__/

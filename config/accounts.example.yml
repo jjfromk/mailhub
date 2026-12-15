@@ -1,0 +1,41 @@
+# =====================================================================
+#  Konten, die eingesammelt werden  (Kopie als accounts.yml speichern)
+#  Datei enthält Passwörter → nur für dich lesbar machen: chmod 600 accounts.yml
+#  Statt Klartext geht auch ${VARIABLE} – der Wert kommt dann aus der .env
+# =====================================================================
+
+konten:
+  - name: gmail                       # frei wählbar, erscheint im Log
+    server: imap.gmail.com
+    port: 993
+    benutzer: deine.adresse@gmail.com
+    passwort: ${GMAIL_APP_PASSWORT}   # App-Passwort, NICHT das normale Passwort!
+    ziel: privat                      # lokales Postfach (Benutzer aus scripts/add-user.sh)
+    ordner: [INBOX]                   # welche Ordner abgeholt werden
+    erstimport: days:30               # beim ersten Start: days:N | alle | keine
+    gelesen_uebernehmen: true         # schon gelesene Mails bleiben gelesen
+    nach_import: keep                 # keep = beim Anbieter lassen (empfohlen)
+                                      # move:Archiv | delete
+
+  - name: gmx
+    server: imap.gmx.net
+    benutzer: name@gmx.de
+    passwort: ${GMX_PASSWORT}
+    ziel: privat
+
+  - name: post-lu
+    server: mail.pt.lu
+    benutzer: name@pt.lu
+    passwort: ${POST_PASSWORT}
+    ziel: privat
+    aktiv: false                      # vorübergehend ausschalten
+
+# Häufige Server:
+#   Gmail          imap.gmail.com        (2-Faktor an + App-Passwort erstellen)
+#   GMX            imap.gmx.net          (IMAP in den Einstellungen erlauben)
+#   WEB.DE         imap.web.de           (IMAP in den Einstellungen erlauben)
+#   iCloud         imap.mail.me.com      (App-spezifisches Passwort)
+#   Yahoo          imap.mail.yahoo.com   (App-Passwort)
+#   POST Luxembourg mail.pt.lu
+#   Outlook/Hotmail: Microsoft erlaubt kein IMAP mit Passwort mehr → im Outlook-
+#                  Konto eine automatische Weiterleitung an z. B. GMX einrichten.
