@@ -115,7 +115,7 @@ Die Salon-Kategorien sind: Posteingang, Termine, Kunden, Lieferanten, Rechnungen
    nano .env
    ```
    ```
-   GMAIL_APP_PASSWORT=abcd efgh ijkl mnop
+   GMAIL_APP_PASSWORT=abcdefghijklmnop
    ```
 2. **Konten in `config/accounts.yml`** eintragen. Die Liste ist anfangs leer, Beispiele stehen in `config/accounts.example.yml`:
    ```bash
