@@ -33,7 +33,7 @@ In der Proxmox-Weboberfläche den **Knoten** anklicken → **Shell**, dann:
 curl -fsSL https://raw.githubusercontent.com/jjfromk/mailhub/main/install-proxmox.sh -o /root/install-proxmox.sh && bash /root/install-proxmox.sh
 ```
 
-Das Skript legt den LXC-Container an (Standard: ID 120, `local-lvm`, DHCP), installiert Docker und den Mailhub und fragt nur nach dem Postfach-Passwort. Andere Werte: `CTID=121 STORAGE=local-zfs bash /root/install-proxmox.sh`.
+Das Skript legt den LXC-Container an (Standard: nächste freie ID, `local-lvm`, DHCP), installiert Docker und den Mailhub und fragt nur nach dem Postfach-Passwort. Andere Werte: `CTID=121 STORAGE=local-zfs bash /root/install-proxmox.sh`.
 
 Die Anleitung unten beschreibt dieselben Schritte von Hand.
 

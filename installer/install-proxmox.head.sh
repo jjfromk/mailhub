@@ -16,7 +16,7 @@
 # =====================================================================
 set -euo pipefail
 
-CTID="${CTID:-120}"
+CTID="${CTID:-}"                         # leer = nächste freie ID
 CT_HOSTNAME="${CT_HOSTNAME:-mailhub}"
 STORAGE="${STORAGE:-local-lvm}"          # wo die Container-Festplatte liegt
 TEMPLATE_STORAGE="${TEMPLATE_STORAGE:-local}"  # wo Vorlagen liegen
@@ -40,8 +40,11 @@ in_ct() { pct exec "$CTID" -- bash -c "$1"; }
 step "Prüfungen"
 [ "$(id -u)" -eq 0 ] || die "Bitte als root auf dem Proxmox-Host ausführen."
 command -v pct >/dev/null && command -v pveam >/dev/null || die "Kein Proxmox VE gefunden (pct/pveam fehlen)."
+if [ -z "$CTID" ]; then
+  CTID=$(pvesh get /cluster/nextid 2>/dev/null) || die "Konnte keine freie Container-ID ermitteln. Bitte selbst wählen: CTID=130 bash $0"
+fi
 if pct status "$CTID" >/dev/null 2>&1; then
-  die "Container-ID $CTID ist schon vergeben. Andere ID wählen: CTID=121 bash $0"
+  die "Container-ID $CTID ist schon vergeben. Andere ID wählen, z. B.: CTID=$(pvesh get /cluster/nextid 2>/dev/null || echo 130) bash $0"
 fi
 pvesm status --storage "$STORAGE" >/dev/null 2>&1 || die "Storage '$STORAGE' nicht gefunden. Vorhanden: $(pvesm status | awk 'NR>1{print $1}' | xargs)"
 pvesm status --storage "$TEMPLATE_STORAGE" >/dev/null 2>&1 || die "Vorlagen-Storage '$TEMPLATE_STORAGE' nicht gefunden."
