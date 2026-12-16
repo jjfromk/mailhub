@@ -116,7 +116,8 @@ class Account:
     target: str
     port: int = 993
     ssl: bool = True
-    folders: list[str] = field(default_factory=lambda: ["INBOX"])
+    folders: list[str] | None = field(default_factory=lambda: ["INBOX"])  # None = alle
+    exclude: list[str] = field(default_factory=list)
     initial_import: str = "days:30"
     old_mails: str = "alle"             # alle | keine  (ältere Mails ohne KI nachholen)
     keep_seen: bool = True
@@ -134,6 +135,12 @@ class Config:
     ai_enabled: bool
     ai_hint: str
     old_mail_folder: str | None = None  # Ordner für Altmails ohne Regel-Treffer
+
+
+def _parse_folders(value) -> list[str] | None:
+    if isinstance(value, str):
+        return None if value.strip().lower() in ("alle", "all") else [value]
+    return [str(v) for v in (value or ["INBOX"])]
 
 
 def load_config() -> Config:
@@ -183,7 +190,8 @@ def load_config() -> Config:
             user=a["benutzer"],
             password=str(a["passwort"]),
             target=a["ziel"],
-            folders=a.get("ordner", ["INBOX"]),
+            folders=_parse_folders(a.get("ordner", ["INBOX"])),
+            exclude=[str(x) for x in (a.get("ordner_ausnahmen") or [])],
             initial_import=str(a.get("erstimport", "days:30")),
             old_mails=str(a.get("altmails", "alle")),
             keep_seen=bool(a.get("gelesen_uebernehmen", True)),
@@ -597,43 +605,195 @@ def _initial_uids(conn, acc: Account, uidnext: int) -> list[int]:
     return sorted(int(x) for x in (data[0] or b"").split())
 
 
+def _imap_utf7_decode(s: str) -> str:
+    """Ordnernamen vom Server (modified UTF-7) in normalen Text umwandeln."""
+    import base64
+
+    def dec(m):
+        b = m.group(1)
+        if b == "":
+            return "&"
+        b = b.replace(",", "/")
+        b += "=" * (-len(b) % 4)
+        return base64.b64decode(b).decode("utf-16-be")
+
+    return re.sub(r"&([A-Za-z0-9+,]*)-", dec, s)
+
+
+# Ordner-Arten beim Import aller Ordner:
+#   sort    – Posteingang: einsortieren (neue Mails mit KI, alte ohne)
+#   mirror  – eigener Ordner, Gesendet, Spam: in gleichnamigen Ordner übernehmen
+#   archive – Archiv / „Alle Nachrichten“: ohne KI einsortieren (Regeln, gelernte Absender)
+#   skip    – Papierkorb, Entwürfe, Gmail „Wichtig“/„Markiert“ (Doppel)
+SPECIAL_NAMES = {
+    "sent": {"sent", "gesendet", "sent messages", "sent items", "sent mail",
+             "gesendete objekte", "gesendete elemente", "envoyés", "éléments envoyés"},
+    "junk": {"junk", "spam", "junk e-mail", "junk-e-mail", "unerwünscht", "courrier indésirable"},
+    "trash": {"trash", "papierkorb", "deleted messages", "deleted items", "gelöschte objekte",
+              "gelöschte elemente", "bin", "corbeille"},
+    "drafts": {"drafts", "entwürfe", "brouillons"},
+    "archive": {"archive", "archiv", "all mail", "alle nachrichten", "archives"},
+}
+SPECIAL_FLAGS = {"\\sent": "sent", "\\junk": "junk", "\\trash": "trash", "\\drafts": "drafts",
+                 "\\all": "archive", "\\archive": "archive", "\\important": "skip",
+                 "\\flagged": "skip"}
+
+
+@dataclass
+class FolderPlan:
+    source: str        # Name auf dem Server (lesbar)
+    kind: str          # sort | mirror | archive
+    local: str | None  # Zielordner bei mirror
+
+
+def _list_folders(conn) -> list[tuple[str, str, str]]:
+    """(Name, Trennzeichen, Flags) aller Ordner auf dem Server."""
+    typ, data = conn.list()
+    out, items, i = [], data or [], 0
+    while i < len(items):
+        it = items[i]
+        if isinstance(it, tuple):  # Name als Literal {n}
+            line, name = it[0].decode(errors="replace"), it[1].decode(errors="replace")
+            m = re.match(r'\((.*?)\)\s+(NIL|"(?:[^"\\]|\\.)*")', line)
+            if m:
+                delim = "" if m.group(2) == "NIL" else m.group(2)[1:-1].replace("\\\\", "\\")
+                out.append((name, delim, m.group(1)))
+        elif it:
+            line = it.decode(errors="replace")
+            m = re.match(r'\((.*?)\)\s+(NIL|"(?:[^"\\]|\\.)*")\s+(.*)$', line)
+            if m:
+                delim = "" if m.group(2) == "NIL" else m.group(2)[1:-1].replace("\\\\", "\\")
+                name = m.group(3).strip()
+                if name.startswith('"') and name.endswith('"'):
+                    name = name[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+                out.append((name, delim, m.group(1)))
+        i += 1
+    return [(_imap_utf7_decode(n), d, f) for n, d, f in out]
+
+
+def folder_plan(acc: Account, conn) -> list[FolderPlan]:
+    if acc.folders is not None:
+        return [FolderPlan(f, "sort", None) for f in acc.folders]
+    excluded = {e.lower() for e in acc.exclude}
+    sort_, mine, sent, junk, archive = [], [], [], [], []
+    for name, delim, flags in _list_folders(conn):
+        fl = {f.lower() for f in flags.split()}
+        if fl & {"\\noselect", "\\nonexistent"} or name.lower() in excluded:
+            continue
+        if name.upper() == "INBOX":
+            sort_.append(FolderPlan("INBOX", "sort", None))
+            continue
+        parts = name.split(delim) if delim else [name]
+        if parts and parts[0].upper() == "INBOX" and len(parts) > 1:
+            parts = parts[1:]  # „INBOX/Ordner“ → „Ordner“
+        special = next((SPECIAL_FLAGS[f] for f in fl if f in SPECIAL_FLAGS), None)
+        gmail_sys = parts[0].lower() in ("[gmail]", "[google mail]")
+        if special is None and (len(parts) == 1 or (gmail_sys and len(parts) == 2)):
+            special = next((k for k, names in SPECIAL_NAMES.items()
+                            if parts[-1].lower() in names), None)
+        if special in ("skip", "trash", "drafts"):
+            continue
+        if special == "sent":
+            sent.append(FolderPlan(name, "mirror", "Sent"))
+        elif special == "junk":
+            junk.append(FolderPlan(name, "mirror", "Junk"))
+        elif special == "archive":
+            archive.append(FolderPlan(name, "archive", None))
+        elif gmail_sys:
+            continue  # sonstige Gmail-Systemordner
+        else:
+            local = "/".join(p.replace("/", "-") for p in parts)
+            mine.append(FolderPlan(name, "mirror", local))
+    # Reihenfolge wichtig: gleiche Mail landet dort, wo sie zuerst gefunden wird
+    return sort_ + mine + sent + junk + archive
+
+
+_local_created: set[tuple[int, str]] = set()
+
+
+def ensure_local_folder(local: imaplib.IMAP4, name: str):
+    key = (id(local), name)
+    if key in _local_created or name.upper() == "INBOX":
+        return
+    local.create(_q(name))  # „existiert schon“ ist kein Fehler
+    local.subscribe(_q(name))
+    _local_created.add(key)
+
+
+def place_mail(cfg: Config, state: State, acc: Account, plan: FolderPlan, mail: MailInfo,
+               use_ai: bool, old: bool) -> tuple[str | None, str, str]:
+    """Entscheidet (Kategorie, Grund, Zielordner) für eine Mail.
+    old=True: Altmail bzw. Archiv-Ordner – nie KI, ohne Treffer ggf. in den Altmail-Ordner."""
+    if plan.kind == "mirror":
+        return None, f"ordner:{plan.source}", plan.local
+    old = old or plan.kind == "archive"
+    cat_key, reason = classify(cfg, state, mail, acc, use_ai and not old)
+    folder = cfg.categories[cat_key].folder
+    if old:
+        reason = f"altmail, {reason}"
+        if reason.endswith("standard") and cfg.old_mail_folder:
+            folder = cfg.old_mail_folder
+    return cat_key, reason, folder
+
+
 def store_mail(cfg: Config, state: State, acc: Account, local: imaplib.IMAP4,
                mail: MailInfo, flags: bytes, idate: str | None,
-               cat_key: str, reason: str, folder: str | None = None) -> str:
-    """Legt eine Mail im lokalen Postfach ab und merkt sie sich. Gibt den Ordner zurück."""
-    cat = cfg.categories[cat_key]
-    folder = folder or cat.folder
-    new_flags = [cat.keyword]
+               cat_key: str | None, reason: str, folder: str):
+    """Legt eine Mail im lokalen Postfach ab und merkt sie sich."""
+    ensure_local_folder(local, folder)
+    new_flags = [cfg.categories[cat_key].keyword] if cat_key else []
     if acc.keep_seen and b"\\Seen" in flags:
         new_flags.append("\\Seen")
     if b"\\Flagged" in flags:
         new_flags.append("\\Flagged")
+    if b"\\Answered" in flags:
+        new_flags.append("\\Answered")
     header = (f"X-Mailhub-Konto: {acc.name}\r\n"
-              f"X-Mailhub-Kategorie: {cat_key} ({reason})\r\n").encode()
+              f"X-Mailhub-Kategorie: {cat_key or '-'} ({reason})\r\n").encode()
     date_arg = f'"{idate}"' if idate else None  # Originaldatum behalten
     typ, resp = local.append(_q(folder), "(" + " ".join(new_flags) + ")", date_arg, header + mail.raw)
     if typ != "OK":
-        raise RuntimeError(f"Ablegen fehlgeschlagen: {resp}")
+        raise RuntimeError(f"Ablegen in '{folder}' fehlgeschlagen: {resp}")
     state.remember_msgid(acc.target, mail.msgid)
-    state.add_log(acc.name, acc.target, mail.sender_addr, mail.subject, cat_key, reason)
-    return folder
+    state.add_log(acc.name, acc.target, mail.sender_addr, mail.subject, cat_key or "", reason)
+
+
+def _get_local(cfg, acc, locals_):
+    local = locals_.get(acc.target)
+    if local is None:
+        local = connect_local(acc.target)
+        ensure_folders(local, cfg)
+        locals_[acc.target] = local
+    return local
 
 
 def import_account(cfg: Config, state: State, acc: Account, use_ai: bool, locals_: dict):
     src = connect_source(acc)
     try:
-        for folder in acc.folders:
-            uv, uidnext = _status_uid(src, folder)
-            src.select(_q(folder), readonly=(acc.after_import == "keep"))
+        plans = folder_plan(acc, src)
+        for plan in plans:
+            folder = plan.source
+            try:
+                uv, uidnext = _status_uid(src, folder)
+            except Exception as e:
+                log.error("[%s] %s", acc.name, e)
+                continue
+            readonly = acc.after_import == "keep" or plan.kind != "sort"
+            src.select(_q(folder), readonly=readonly)
             cur = state.get_cursor(acc.name, folder)
-            if cur is None or cur[0] != uv:
+            initial = cur is None or cur[0] != uv
+            if initial:
                 if cur is not None:
                     log.warning("[%s/%s] UIDVALIDITY geändert – lese Ordner neu ein", acc.name, folder)
-                uids = _initial_uids(src, acc, uidnext)
-                if cur is None:
+                # Nur der Posteingang bekommt einen Erstimport mit KI; alles andere
+                # (und ältere Posteingangs-Mails) holt backfill_account ohne KI nach.
+                uids = _initial_uids(src, acc, uidnext) if plan.kind == "sort" else []
+                if cur is None and plan.kind == "sort":
                     log.info("[%s/%s] Erstimport (%s): %d Mails", acc.name, folder, acc.initial_import, len(uids))
+                elif cur is None:
+                    log.info("[%s/%s] neuer Ordner → %s", acc.name, folder,
+                             plan.local if plan.kind == "mirror" else "einsortieren ohne KI")
                 state.set_cursor(acc.name, folder, uv, 0 if uids else uidnext - 1)
-                last = 0
             else:
                 last = cur[1]
                 typ, data = src.uid("search", None, f"UID {last + 1}:*")
@@ -641,12 +801,7 @@ def import_account(cfg: Config, state: State, acc: Account, use_ai: bool, locals
 
             if not uids:
                 continue
-            local = locals_.get(acc.target)
-            if local is None:
-                local = connect_local(acc.target)
-                ensure_folders(local, cfg)
-                locals_[acc.target] = local
-
+            local = _get_local(cfg, acc, locals_)
             done_uids = []
             for uid in uids:
                 raw, flags, idate = _fetch_message(src, uid)
@@ -656,15 +811,18 @@ def import_account(cfg: Config, state: State, acc: Account, use_ai: bool, locals
                 if state.msgid_known(acc.target, mail.msgid):
                     log.debug("[%s] doppelt, übersprungen: %s", acc.name, mail.subject)
                 else:
-                    cat_key, reason = classify(cfg, state, mail, acc, use_ai)
-                    folder_name = store_mail(cfg, state, acc, local, mail, flags, idate,
-                                             cat_key, reason)
-                    log.info("[%s] %-14s ← %s | %s (%s)", acc.name, folder_name,
+                    cat_key, reason, target = place_mail(cfg, state, acc, plan, mail, use_ai, old=False)
+                    store_mail(cfg, state, acc, local, mail, flags, idate, cat_key, reason, target)
+                    log.info("[%s] %-14s ← %s | %s (%s)", acc.name, target,
                              mail.sender_addr or "?", mail.subject[:70], reason)
                 state.set_cursor(acc.name, folder, uv, uid)
                 done_uids.append(uid)
+            if initial:
+                # Alles bis zum Ende des Ordners gilt danach als erledigt: ältere Mails
+                # mit höherer Nummer holt backfill_account (ohne KI) nach.
+                state.set_cursor(acc.name, folder, uv, max(uidnext - 1, uids[-1]))
 
-            if done_uids and acc.after_import != "keep":
+            if done_uids and plan.kind == "sort" and acc.after_import != "keep":
                 uidset = ",".join(map(str, done_uids))
                 if acc.after_import.startswith("move:"):
                     src.uid("move", uidset, _q(acc.after_import[5:]))
@@ -700,31 +858,31 @@ def _fetch_msgids(conn, uids: list[int]) -> dict[int, str]:
 
 def backfill_account(cfg: Config, state: State, acc: Account, locals_: dict,
                      deadline: float) -> bool:
-    """Holt ältere Mails (vor dem Erstimport-Zeitraum) nach, neueste zuerst, ohne KI.
-    Arbeitet bis zur Zeitgrenze und macht beim nächsten Durchlauf weiter.
-    Gibt True zurück, wenn für dieses Konto noch etwas offen ist."""
+    """Holt ältere Mails nach (vor dem Erstimport-Zeitraum, und den kompletten Inhalt
+    aller weiteren Ordner), neueste zuerst, ohne KI. Arbeitet bis zur Zeitgrenze und
+    macht beim nächsten Durchlauf weiter. True, wenn noch etwas offen ist."""
     if acc.old_mails.strip().lower() in ("keine", "none", "nein", "false"):
         return False
     pending = False
     src = connect_source(acc)
     try:
-        for folder in acc.folders:
+        for plan in folder_plan(acc, src):
+            folder = plan.source
             cur = state.get_cursor(acc.name, folder)
             if cur is None:
-                continue  # Erstimport noch nicht gelaufen
+                continue  # Ordner wurde noch nicht angelegt (kommt im nächsten Durchlauf)
             uv, last_uid = cur
             bf = state.get_backfill(acc.name, folder)
             if bf is None or bf[0] != uv:
-                # Grenze festlegen: alles bis zur aktuellen Position, und bei
-                # „days:N“ nur Mails, die älter sind als der Erstimport-Zeitraum
                 mode = acc.initial_import.strip().lower()
                 before = ""
-                if mode in ("all", "alle"):
-                    state.set_backfill(acc.name, folder, uv, 0, "", True)
-                    continue
-                if mode.startswith("days"):
-                    days = int(mode.split(":", 1)[1]) if ":" in mode else 30
-                    before = (datetime.now() - timedelta(days=days)).strftime("%d-%b-%Y")
+                if plan.kind == "sort":
+                    if mode in ("all", "alle"):
+                        state.set_backfill(acc.name, folder, uv, 0, "", True)
+                        continue
+                    if mode.startswith("days"):
+                        days = int(mode.split(":", 1)[1]) if ":" in mode else 30
+                        before = (datetime.now() - timedelta(days=days)).strftime("%d-%b-%Y")
                 bf = (uv, last_uid + 1, before, 0)
                 state.set_backfill(acc.name, folder, uv, bf[1], before, False)
             _, below, before, done = bf
@@ -751,12 +909,7 @@ def backfill_account(cfg: Config, state: State, acc: Account, locals_: dict,
                 continue
             log.info("[%s/%s] Altmails: noch %d nachzuholen (ohne KI)", acc.name, folder, len(uids))
 
-            local = locals_.get(acc.target)
-            if local is None:
-                local = connect_local(acc.target)
-                ensure_folders(local, cfg)
-                locals_[acc.target] = local
-
+            local = _get_local(cfg, acc, locals_)
             stored = skipped = 0
             for i in range(0, len(uids), ALTMAIL_CHUNK):
                 if time.time() >= deadline:
@@ -774,14 +927,12 @@ def backfill_account(cfg: Config, state: State, acc: Account, locals_: dict,
                             if state.msgid_known(acc.target, mail.msgid):
                                 skipped += 1
                             else:
-                                cat_key, reason = classify(cfg, state, mail, acc, use_ai=False)
-                                target_folder = None
-                                if reason == "standard" and cfg.old_mail_folder:
-                                    target_folder = cfg.old_mail_folder
-                                f = store_mail(cfg, state, acc, local, mail, flags, idate,
-                                               cat_key, f"altmail, {reason}", target_folder)
+                                cat_key, reason, target = place_mail(cfg, state, acc, plan, mail,
+                                                                     use_ai=False, old=True)
+                                store_mail(cfg, state, acc, local, mail, flags, idate,
+                                           cat_key, reason, target)
                                 stored += 1
-                                log.debug("[%s] Altmail %-14s ← %s | %s (%s)", acc.name, f,
+                                log.debug("[%s] Altmail %-14s ← %s | %s (%s)", acc.name, target,
                                           mail.sender_addr or "?", mail.subject[:70], reason)
                     below = uid
                 state.commit()
@@ -802,7 +953,6 @@ def backfill_account(cfg: Config, state: State, acc: Account, locals_: dict,
         except Exception:
             pass
     return pending
-
 
 def learn_from_moves(cfg: Config, state: State, local: imaplib.IMAP4, target: str):
     """Erkennt Mails, die du selbst in einen anderen Kategorie-Ordner verschoben hast,
@@ -899,7 +1049,16 @@ def preview(cfg: Config, use_ai: bool, count: int = 10):
         except Exception as e:
             print(f"  ✗ Anmeldung fehlgeschlagen: {e}")
             continue
-        for folder in acc.folders:
+        plans = folder_plan(acc, src)
+        if acc.folders is None:
+            print("  Ordner auf dem Server und was damit passiert:")
+            for pl in plans:
+                what = {"sort": "einsortieren (neue mit KI)",
+                        "archive": "einsortieren ohne KI" + (f", sonst → {cfg.old_mail_folder}"
+                                                             if cfg.old_mail_folder else ""),
+                        "mirror": f"→ Ordner '{pl.local}'"}[pl.kind]
+                print(f"    {pl.source:<32} {what}")
+        for folder in [pl.source for pl in plans if pl.kind == "sort"]:
             typ, data = src.select(_q(folder), readonly=True)
             if typ != "OK":
                 print(f"  ✗ Ordner {folder} nicht lesbar: {data}")

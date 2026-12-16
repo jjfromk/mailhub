@@ -143,6 +143,21 @@ Beim ersten Start lädt der Mailhub das KI-Modell herunter (1–2 GB, einige Min
 
 **Ältere Mails** holt er danach im Hintergrund nach, neueste zuerst, in jedem Durchlauf etwa 90 Sekunden lang (`ALTMAIL_SECONDS` in `.env`). Neue Mails haben immer Vorrang. Die KI prüft alte Mails nicht: Es zählen nur gelernte Absender und feste Regeln, alles andere kommt in die Standard-Kategorie. Mit `altmails_ordner: Archiv` in `config/rules.yml` landen sie stattdessen in einem eigenen Ordner. Verschiebst du eine alte Mail von dort in eine Kategorie, lernt der Mailhub den Absender. Pro Konto ausschalten: `altmails: keine` in `config/accounts.yml`. Gelesen-Status und Datum bleiben erhalten, doppelte Mails werden übersprungen.
 
+**Alle Ordner holen** (`ordner: alle` in `config/accounts.yml`): Der Mailhub liest die Ordnerliste jedes Kontos selbst aus.
+
+| Ordner beim Anbieter | Was passiert |
+|---|---|
+| Posteingang | wird einsortiert, neue Mails mit KI |
+| eigene Ordner und Gmail-Labels | werden gleichnamig übernommen, auch Unterordner; gleichnamige Ordner mehrerer Konten werden zusammengelegt |
+| Gesendet | → `Sent` |
+| Spam | → `Junk` |
+| Archiv, Gmail „Alle Nachrichten“ | werden ohne KI einsortiert (Regeln, gelernte Absender), sonst → `altmails_ordner` bzw. Standard |
+| Papierkorb, Entwürfe, Gmail „Wichtig“/„Markiert“ | werden nicht geholt (bei Gmail Kopien aus „Alle Nachrichten“) |
+
+Liegt eine Mail in mehreren Ordnern (typisch bei Gmail-Labels), wird sie nur einmal abgelegt, und zwar im ersten Treffer in der Reihenfolge der Tabelle. Einzelne Ordner schließt du mit `ordner_ausnahmen: ["Name"]` aus. `docker compose run --rm sorter python sorter.py vorschau` zeigt für jedes Konto, welcher Ordner wie behandelt wird.
+
+Hinweis Gmail: Google begrenzt das Herunterladen per IMAP auf etwa 2,5 GB pro Tag. Ein großes Postfach braucht dann mehrere Tage, der Mailhub macht automatisch weiter. Prüfe vorher, ob der Speicherplatz des Containers reicht (`df -h /opt/mailhub`).
+
 ---
 
 ## Benutzen

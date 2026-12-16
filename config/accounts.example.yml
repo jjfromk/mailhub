@@ -10,7 +10,8 @@ konten:
     passwort: ${GMAIL_APP_PASSWORT}     # App-Passwort, NICHT das normale Passwort
     ziel: privat                        # lokales Postfach
     # weitere Optionen (gelten für jedes Konto):
-    # ordner: [INBOX]                   # welche Ordner abgeholt werden
+    ordner: alle                        # alle Ordner | nur bestimmte: [INBOX]
+    # ordner_ausnahmen: ["Alter Kram"]  # Ordner, die nicht geholt werden sollen
     # erstimport: days:30               # beim ersten Start mit KI: days:N | alle | keine
     # altmails: alle                    # ältere Mails danach ohne KI nachholen: alle | keine
     # gelesen_uebernehmen: true         # schon gelesene Mails bleiben gelesen
@@ -22,12 +23,14 @@ konten:
     benutzer: ${ICLOUD_ADRESSE}         # die @icloud.com-Adresse
     passwort: ${ICLOUD_PASSWORT}        # app-spezifisches Passwort
     ziel: privat
+    ordner: alle
 
   - name: mailbox-org                   # inkl. weitergeleiteter Outlook-Mails
     server: imap.mailbox.org
     benutzer: ${MAILBOXORG_ADRESSE}
     passwort: ${MAILBOXORG_PASSWORT}
     ziel: privat
+    ordner: alle
 
 # Weitere Server:
 #   GMX imap.gmx.net · WEB.DE imap.web.de · Yahoo imap.mail.yahoo.com · POST Luxembourg mail.pt.lu
