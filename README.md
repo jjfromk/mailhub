@@ -141,6 +141,8 @@ docker compose logs -f sorter
 ```
 Beim ersten Start lädt der Mailhub das KI-Modell herunter (1–2 GB, einige Minuten). Danach holt er die Mails der letzten 30 Tage (`erstimport: days:30`) und ab dann alle 2 Minuten die neuen.
 
+**Ältere Mails** holt er danach im Hintergrund nach, neueste zuerst, in jedem Durchlauf etwa 90 Sekunden lang (`ALTMAIL_SECONDS` in `.env`). Neue Mails haben immer Vorrang. Die KI prüft alte Mails nicht: Es zählen nur gelernte Absender und feste Regeln, alles andere kommt in die Standard-Kategorie. Mit `altmails_ordner: Archiv` in `config/rules.yml` landen sie stattdessen in einem eigenen Ordner. Verschiebst du eine alte Mail von dort in eine Kategorie, lernt der Mailhub den Absender. Pro Konto ausschalten: `altmails: keine` in `config/accounts.yml`. Gelesen-Status und Datum bleiben erhalten, doppelte Mails werden übersprungen.
+
 ---
 
 ## Benutzen

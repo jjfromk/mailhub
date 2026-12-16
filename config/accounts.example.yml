@@ -11,7 +11,8 @@ konten:
     ziel: privat                        # lokales Postfach
     # weitere Optionen (gelten für jedes Konto):
     # ordner: [INBOX]                   # welche Ordner abgeholt werden
-    # erstimport: days:30               # beim ersten Start: days:N | alle | keine
+    # erstimport: days:30               # beim ersten Start mit KI: days:N | alle | keine
+    # altmails: alle                    # ältere Mails danach ohne KI nachholen: alle | keine
     # gelesen_uebernehmen: true         # schon gelesene Mails bleiben gelesen
     # nach_import: keep                 # keep (empfohlen) | move:Archiv | delete
     # aktiv: false                      # vorübergehend ausschalten

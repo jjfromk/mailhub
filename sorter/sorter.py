@@ -11,6 +11,11 @@ Reihenfolge der Zuordnung:
   3. Lokale KI (Ollama), falls eingeschaltet
   4. Standard-Kategorie
 
+Ältere Mails (vor dem Erstimport-Zeitraum) holt er danach nach und nach im
+Hintergrund nach („Altmails“). Diese prüft die KI nicht: nur gelernte Absender
+und feste Regeln, alles andere kommt in die Standard-Kategorie oder in den
+Ordner aus 'altmails_ordner' (rules.yml).
+
 Aufruf:
   python sorter.py            # Dauerbetrieb (Standard im Container)
   python sorter.py once       # ein Durchlauf, dann Ende
@@ -54,6 +59,9 @@ OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
 OLLAMA_TIMEOUT = int(os.environ.get("OLLAMA_TIMEOUT", "300"))
 MAX_BODY_CHARS = int(os.environ.get("MAX_BODY_CHARS", "1500"))
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
+# Wie viele Sekunden pro Durchlauf für das Nachholen alter Mails verwendet werden
+ALTMAIL_SECONDS = int(os.environ.get("ALTMAIL_SECONDS", "90"))
+ALTMAIL_CHUNK = 50
 
 KEYWORD_PREFIX = "$mh_"
 
@@ -110,6 +118,7 @@ class Account:
     ssl: bool = True
     folders: list[str] = field(default_factory=lambda: ["INBOX"])
     initial_import: str = "days:30"
+    old_mails: str = "alle"             # alle | keine  (ältere Mails ohne KI nachholen)
     keep_seen: bool = True
     after_import: str = "keep"          # keep | delete | move:<Ordner>
     enabled: bool = True
@@ -124,6 +133,7 @@ class Config:
     accounts: list[Account]
     ai_enabled: bool
     ai_hint: str
+    old_mail_folder: str | None = None  # Ordner für Altmails ohne Regel-Treffer
 
 
 def load_config() -> Config:
@@ -175,6 +185,7 @@ def load_config() -> Config:
             target=a["ziel"],
             folders=a.get("ordner", ["INBOX"]),
             initial_import=str(a.get("erstimport", "days:30")),
+            old_mails=str(a.get("altmails", "alle")),
             keep_seen=bool(a.get("gelesen_uebernehmen", True)),
             after_import=str(a.get("nach_import", "keep")),
             enabled=bool(a.get("aktiv", True)),
@@ -189,6 +200,8 @@ def load_config() -> Config:
         accounts=accounts,
         ai_enabled=bool(ai.get("aktiv", True)) and bool(OLLAMA_URL),
         ai_hint=ai.get("hinweis", ""),
+        old_mail_folder=(str(rules_raw["altmails_ordner"]).strip() or None)
+        if rules_raw.get("altmails_ordner") else None,
     )
 
 
@@ -210,6 +223,10 @@ class State:
             CREATE TABLE IF NOT EXISTS learned (
                 target TEXT, sender TEXT, category TEXT, updated TEXT,
                 PRIMARY KEY (target, sender));
+            CREATE TABLE IF NOT EXISTS backfill (
+                account TEXT, folder TEXT, uidvalidity INTEGER,
+                below INTEGER, before TEXT, done INTEGER,
+                PRIMARY KEY (account, folder));
             CREATE TABLE IF NOT EXISTS log (
                 ts TEXT, account TEXT, target TEXT, sender TEXT, subject TEXT,
                 category TEXT, reason TEXT);
@@ -226,6 +243,17 @@ class State:
         self.db.execute(
             "INSERT OR REPLACE INTO cursor VALUES (?,?,?,?)",
             (account, folder, uidvalidity, last_uid))
+        self.db.commit()
+
+    def get_backfill(self, account, folder):
+        return self.db.execute(
+            "SELECT uidvalidity, below, before, done FROM backfill WHERE account=? AND folder=?",
+            (account, folder)).fetchone()
+
+    def set_backfill(self, account, folder, uidvalidity, below, before, done):
+        self.db.execute(
+            "INSERT OR REPLACE INTO backfill VALUES (?,?,?,?,?,?)",
+            (account, folder, uidvalidity, below, before, int(done)))
         self.db.commit()
 
     def msgid_known(self, target, msgid):
@@ -516,14 +544,18 @@ def ensure_folders(local: imaplib.IMAP4, cfg: Config):
         m = re.search(rb'"(?:[^"\\]|\\.)*"\s+(.*)$', line)
         if m:
             existing.add(m.group(1).decode().strip('"'))
-    for cat in cfg.categories.values():
-        if cat.folder.upper() == "INBOX":
+    folders = [c.folder for c in cfg.categories.values()]
+    if cfg.old_mail_folder:
+        folders.append(cfg.old_mail_folder)
+    for folder in dict.fromkeys(folders):
+        if folder.upper() == "INBOX":
             continue
-        enc = _imap_utf7(cat.folder)
+        enc = _imap_utf7(folder)
         if enc not in existing:
-            local.create(_q(cat.folder))
-            log.info("Ordner angelegt: %s", cat.folder)
-        local.subscribe(_q(cat.folder))
+            local.create(_q(folder))
+            existing.add(enc)
+            log.info("Ordner angelegt: %s", folder)
+        local.subscribe(_q(folder))
 
 
 def _status_uid(conn, folder):
@@ -565,6 +597,28 @@ def _initial_uids(conn, acc: Account, uidnext: int) -> list[int]:
     return sorted(int(x) for x in (data[0] or b"").split())
 
 
+def store_mail(cfg: Config, state: State, acc: Account, local: imaplib.IMAP4,
+               mail: MailInfo, flags: bytes, idate: str | None,
+               cat_key: str, reason: str, folder: str | None = None) -> str:
+    """Legt eine Mail im lokalen Postfach ab und merkt sie sich. Gibt den Ordner zurück."""
+    cat = cfg.categories[cat_key]
+    folder = folder or cat.folder
+    new_flags = [cat.keyword]
+    if acc.keep_seen and b"\\Seen" in flags:
+        new_flags.append("\\Seen")
+    if b"\\Flagged" in flags:
+        new_flags.append("\\Flagged")
+    header = (f"X-Mailhub-Konto: {acc.name}\r\n"
+              f"X-Mailhub-Kategorie: {cat_key} ({reason})\r\n").encode()
+    date_arg = f'"{idate}"' if idate else None  # Originaldatum behalten
+    typ, resp = local.append(_q(folder), "(" + " ".join(new_flags) + ")", date_arg, header + mail.raw)
+    if typ != "OK":
+        raise RuntimeError(f"Ablegen fehlgeschlagen: {resp}")
+    state.remember_msgid(acc.target, mail.msgid)
+    state.add_log(acc.name, acc.target, mail.sender_addr, mail.subject, cat_key, reason)
+    return folder
+
+
 def import_account(cfg: Config, state: State, acc: Account, use_ai: bool, locals_: dict):
     src = connect_source(acc)
     try:
@@ -603,22 +657,9 @@ def import_account(cfg: Config, state: State, acc: Account, use_ai: bool, locals
                     log.debug("[%s] doppelt, übersprungen: %s", acc.name, mail.subject)
                 else:
                     cat_key, reason = classify(cfg, state, mail, acc, use_ai)
-                    cat = cfg.categories[cat_key]
-                    new_flags = [cat.keyword]
-                    if acc.keep_seen and b"\\Seen" in flags:
-                        new_flags.append("\\Seen")
-                    if b"\\Flagged" in flags:
-                        new_flags.append("\\Flagged")
-                    header = (f"X-Mailhub-Konto: {acc.name}\r\n"
-                              f"X-Mailhub-Kategorie: {cat_key} ({reason})\r\n").encode()
-                    date_arg = f'"{idate}"' if idate else None  # Originaldatum behalten
-                    typ, resp = local.append(_q(cat.folder), "(" + " ".join(new_flags) + ")",
-                                             date_arg, header + raw)
-                    if typ != "OK":
-                        raise RuntimeError(f"Ablegen fehlgeschlagen: {resp}")
-                    state.remember_msgid(acc.target, mail.msgid)
-                    state.add_log(acc.name, acc.target, mail.sender_addr, mail.subject, cat_key, reason)
-                    log.info("[%s] %-14s ← %s | %s (%s)", acc.name, cat.folder,
+                    folder_name = store_mail(cfg, state, acc, local, mail, flags, idate,
+                                             cat_key, reason)
+                    log.info("[%s] %-14s ← %s | %s (%s)", acc.name, folder_name,
                              mail.sender_addr or "?", mail.subject[:70], reason)
                 state.set_cursor(acc.name, folder, uv, uid)
                 done_uids.append(uid)
@@ -636,6 +677,131 @@ def import_account(cfg: Config, state: State, acc: Account, use_ai: bool, locals
             src.logout()
         except Exception:
             pass
+
+
+def _fetch_msgids(conn, uids: list[int]) -> dict[int, str]:
+    """Holt nur die Message-ID-Kopfzeilen (schnell), um schon vorhandene Mails zu erkennen."""
+    typ, data = conn.uid("fetch", ",".join(map(str, uids)),
+                         "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+    out = {}
+    for item in data or []:
+        if not isinstance(item, tuple):
+            continue
+        m = re.search(rb"UID (\d+)", item[0])
+        if not m:
+            continue
+        hdr = email.message_from_bytes(item[1] or b"", policy=email.policy.default)
+        try:
+            out[int(m.group(1))] = str(hdr.get("Message-ID", "") or "").strip()
+        except Exception:
+            out[int(m.group(1))] = ""
+    return out
+
+
+def backfill_account(cfg: Config, state: State, acc: Account, locals_: dict,
+                     deadline: float) -> bool:
+    """Holt ältere Mails (vor dem Erstimport-Zeitraum) nach, neueste zuerst, ohne KI.
+    Arbeitet bis zur Zeitgrenze und macht beim nächsten Durchlauf weiter.
+    Gibt True zurück, wenn für dieses Konto noch etwas offen ist."""
+    if acc.old_mails.strip().lower() in ("keine", "none", "nein", "false"):
+        return False
+    pending = False
+    src = connect_source(acc)
+    try:
+        for folder in acc.folders:
+            cur = state.get_cursor(acc.name, folder)
+            if cur is None:
+                continue  # Erstimport noch nicht gelaufen
+            uv, last_uid = cur
+            bf = state.get_backfill(acc.name, folder)
+            if bf is None or bf[0] != uv:
+                # Grenze festlegen: alles bis zur aktuellen Position, und bei
+                # „days:N“ nur Mails, die älter sind als der Erstimport-Zeitraum
+                mode = acc.initial_import.strip().lower()
+                before = ""
+                if mode in ("all", "alle"):
+                    state.set_backfill(acc.name, folder, uv, 0, "", True)
+                    continue
+                if mode.startswith("days"):
+                    days = int(mode.split(":", 1)[1]) if ":" in mode else 30
+                    before = (datetime.now() - timedelta(days=days)).strftime("%d-%b-%Y")
+                bf = (uv, last_uid + 1, before, 0)
+                state.set_backfill(acc.name, folder, uv, bf[1], before, False)
+            _, below, before, done = bf
+            if done:
+                continue
+            if time.time() >= deadline:
+                pending = True
+                break
+
+            typ, _ = src.select(_q(folder), readonly=True)
+            if typ != "OK":
+                log.error("[%s/%s] Ordner nicht lesbar – Altmails übersprungen", acc.name, folder)
+                continue
+            if below <= 1:
+                state.set_backfill(acc.name, folder, uv, 0, before, True)
+                continue
+            crit = [f"UID 1:{below - 1}"] + (["BEFORE", before] if before else [])
+            typ, data = src.uid("search", None, *crit)
+            uids = sorted((int(x) for x in (data[0] or b"").split() if int(x) < below),
+                          reverse=True)
+            if not uids:
+                state.set_backfill(acc.name, folder, uv, 0, before, True)
+                log.info("[%s/%s] Altmails: fertig", acc.name, folder)
+                continue
+            log.info("[%s/%s] Altmails: noch %d nachzuholen (ohne KI)", acc.name, folder, len(uids))
+
+            local = locals_.get(acc.target)
+            if local is None:
+                local = connect_local(acc.target)
+                ensure_folders(local, cfg)
+                locals_[acc.target] = local
+
+            stored = skipped = 0
+            for i in range(0, len(uids), ALTMAIL_CHUNK):
+                if time.time() >= deadline:
+                    break
+                chunk = uids[i:i + ALTMAIL_CHUNK]
+                msgids = _fetch_msgids(src, chunk)
+                for uid in chunk:
+                    mid = msgids.get(uid, "")
+                    if mid and state.msgid_known(acc.target, mid):
+                        skipped += 1
+                    else:
+                        raw, flags, idate = _fetch_message(src, uid)
+                        if raw is not None:
+                            mail = MailInfo.parse(raw)
+                            if state.msgid_known(acc.target, mail.msgid):
+                                skipped += 1
+                            else:
+                                cat_key, reason = classify(cfg, state, mail, acc, use_ai=False)
+                                target_folder = None
+                                if reason == "standard" and cfg.old_mail_folder:
+                                    target_folder = cfg.old_mail_folder
+                                f = store_mail(cfg, state, acc, local, mail, flags, idate,
+                                               cat_key, f"altmail, {reason}", target_folder)
+                                stored += 1
+                                log.debug("[%s] Altmail %-14s ← %s | %s (%s)", acc.name, f,
+                                          mail.sender_addr or "?", mail.subject[:70], reason)
+                    below = uid
+                state.commit()
+                state.set_backfill(acc.name, folder, uv, below, before, False)
+
+            rest = sum(1 for u in uids if u < below)
+            if rest == 0:
+                state.set_backfill(acc.name, folder, uv, 0, before, True)
+                log.info("[%s/%s] Altmails: %d abgelegt, %d schon vorhanden – fertig",
+                         acc.name, folder, stored, skipped)
+            else:
+                pending = True
+                log.info("[%s/%s] Altmails: %d abgelegt, %d schon vorhanden, noch %d offen",
+                         acc.name, folder, stored, skipped, rest)
+    finally:
+        try:
+            src.logout()
+        except Exception:
+            pass
+    return pending
 
 
 def learn_from_moves(cfg: Config, state: State, local: imaplib.IMAP4, target: str):
@@ -700,6 +866,20 @@ def run_cycle(cfg: Config, state: State, use_ai: bool):
                 log.error("[%s] Verbindungsfehler: %s", acc.name, e)
             except Exception as e:
                 log.exception("[%s] Fehler: %s", acc.name, e)
+
+        # 3. In der restlichen Zeit ältere Mails nachholen (ohne KI)
+        deadline = time.time() + ALTMAIL_SECONDS
+        for acc in cfg.accounts:
+            if not acc.enabled or time.time() >= deadline:
+                continue
+            try:
+                backfill_account(cfg, state, acc, locals_, deadline)
+            except imaplib.IMAP4.error as e:
+                log.error("[%s] Altmails, IMAP-Fehler: %s", acc.name, e)
+            except (OSError, ssl.SSLError) as e:
+                log.error("[%s] Altmails, Verbindungsfehler: %s", acc.name, e)
+            except Exception as e:
+                log.exception("[%s] Altmails, Fehler: %s", acc.name, e)
     finally:
         for c in locals_.values():
             try:

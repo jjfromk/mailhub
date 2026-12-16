@@ -63,6 +63,10 @@ regeln:
     # oben zuerst greifen, landen Rechnungen trotzdem richtig.
 
 # Lokale KI für alles, was keine Regel trifft
+# Ältere Mails (vor dem Erstimport) prüft die KI nicht. Ohne Regel-Treffer oder
+# gelernten Absender landen sie in der Standard-Kategorie – oder hier:
+# altmails_ordner: Archiv
+
 ki:
   aktiv: true
   hinweis: |
