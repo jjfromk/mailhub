@@ -11,10 +11,10 @@ kategorien:
     beschreibung: Persönliche Mails von echten Menschen, wichtige Nachrichten, alles was eine Antwort braucht
   rechnungen:
     ordner: Rechnungen
-    beschreibung: Rechnungen, Zahlungsbestätigungen, Kontoauszüge, Bestellbestätigungen, Versandinfos, Steuer
+    beschreibung: Rechnungen, Zahlungsbestätigungen, Kontoauszüge, Bestellbestätigungen, Steuer
   benachrichtigungen:
     ordner: Benachrichtigungen
-    beschreibung: Automatische Mitteilungen von Diensten, Sicherheitswarnungen, Login-Codes, Termin-Erinnerungen, Systemmeldungen
+    beschreibung: Automatische Mitteilungen von Diensten, Sicherheitswarnungen, Login-Codes, Termin-Erinnerungen, Systemmeldungen, Versand- und Paketinfos
   soziales:
     ordner: Soziale Netzwerke
     beschreibung: Facebook, Instagram, LinkedIn, WhatsApp, X, TikTok, Foren und Community-Mitteilungen
@@ -39,6 +39,18 @@ standard: allgemein
 #   konten:     nur für bestimmte Konten (Name aus accounts.yml)
 # Muster mit "re:" davor sind reguläre Ausdrücke, sonst einfacher Textvergleich.
 regeln:
+  - name: Paketdienste
+    kategorie: benachrichtigungen
+    von: [gls-group, dhl., dpd., ups.com, fedex, post.lu, postnl, hermes, bpost, chronopost, colissimo, laposte, shipment-tracking@amazon]
+
+  - name: Dienst-Benachrichtigungen
+    kategorie: benachrichtigungen
+    von: [notification, notifications]
+
+  - name: Konto-Hinweise großer Anbieter
+    kategorie: benachrichtigungen
+    von: [email.apple.com, id.apple.com, accounts.google.com, account.microsoft.com, accountprotection.microsoft.com]
+
   - name: Soziale Netzwerke
     kategorie: soziales
     von: [facebookmail.com, instagram.com, linkedin.com, x.com, twitter.com, tiktok.com, pinterest.com, reddit]
